@@ -1,0 +1,97 @@
+#!/data/data/com.termux/files/usr/bin/sh
+set -eu
+export HOME=/data/data/com.termux/files/home
+export PATH=/data/data/com.termux/files/usr/bin:/system/bin
+export TMPDIR=/data/data/com.termux/files/usr/tmp
+umask 077
+base="$HOME/.phone-agent-host"
+rootfs="$base/alpine"
+opencode_host=10.253.75.1
+
+start_server() {
+  name=$1
+  shift
+  pidfile="$base/run/$name.pid"
+  if [ -s "$pidfile" ]; then
+    pid=$(cat "$pidfile" 2>/dev/null || true)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+      case "$name:$cmdline" in
+        opencode:*opencode*serve*) printf '%s\n' "$name is already running"; return ;;
+        codex:*codex*app-server*) printf '%s\n' "$name is already running"; return ;;
+      esac
+    fi
+  fi
+  cd "$base/workspace"
+  nohup "$@" >"$base/log/$name.log" 2>&1 </dev/null &
+  printf '%s\n' "$!" >"$pidfile"
+}
+
+start_ssh() {
+  if [ ! -s "$base/run/sshd.pid" ] || ! kill -0 "$(cat "$base/run/sshd.pid")" 2>/dev/null; then
+    sshd -f "$base/sshd_config" -E "$base/log/sshd.log"
+  fi
+}
+
+run_opencode() {
+  proot_bin=$(command -v proot)
+  password=''
+  if [ -s "$base/opencode-password" ]; then password=$(cat "$base/opencode-password"); fi
+  exec env -i TMPDIR="$TMPDIR" PATH=/usr/local/bin:/bin:/usr/bin HOME=/agent \
+    SHELL=/bin/sh TERM=xterm-256color LANG=C.UTF-8 \
+    OPENCODE_PASSWORD="$password" HTTPS_PROXY=http://127.0.0.1:7890 HTTP_PROXY=http://127.0.0.1:7890 \
+    NO_PROXY="127.0.0.1,localhost,$opencode_host" \
+    "$proot_bin" -r "$rootfs" -b /dev -b /proc -b /sys -b "$base/workspace:/workspace" \
+    -b "$base/opencode-home:/agent" -b /storage/emulated/0:/sdcard \
+    -b /:/android \
+    -w /workspace /usr/local/bin/opencode "$@"
+}
+
+start_proxy() {
+  proxy_dir="$base/workspace/ai-studio-l10n/proxy"
+  proxy_runner="$proxy_dir/run-proxy.sh"
+  proxy_pidfile="$base/run/ast-l10n-proxy.pid"
+  if [ -x "$proxy_runner" ]; then
+    if curl -fsS -m 1 http://127.0.0.1:7891/__ast_ping 2>/dev/null | grep -q '"ok":true'; then
+      return
+    fi
+    nohup "$proxy_runner" >> "$base/log/ast-l10n-proxy-runner.log" 2>&1 </dev/null &
+    printf '%s\n' "$!" > "$proxy_pidfile"
+  fi
+}
+
+start_opencode() {
+  start_proxy
+  if [ ! -s "$base/opencode-password" ]; then
+    od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n' > "$base/opencode-password"
+  fi
+  start_server opencode "$base/control" opencode serve --hostname "$opencode_host" --port 49375
+}
+
+case "${1:-status}" in
+  start)
+    start_ssh
+    if [ -x "$base/bin/codex" ]; then
+      start_server codex "$base/control" codex app-server --listen ws://127.0.0.1:14500
+    fi
+    if [ -x "$rootfs/usr/local/bin/opencode" ]; then
+      start_opencode
+    fi
+    ;;
+  start-opencode) start_opencode ;;
+  status)
+    for name in sshd codex opencode; do
+      pidfile="$base/run/$name.pid"
+      if [ -s "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+        printf '%s\n' "$name running"
+      else
+        printf '%s\n' "$name stopped"
+      fi
+    done
+    ;;
+  minimax) cd "$base/workspace"; shift; exec mcode "$@" ;;
+  google) cd "$base/workspace"; shift; exec "$HOME/.local/bin/agy" "$@" ;;
+  codex) cd "$base/workspace"; shift; exec env -u LD_PRELOAD proot "$base/bin/codex" "$@" ;;
+  opencode) shift; run_opencode "$@" ;;
+  *) printf '%s\n' 'Usage: control {start|start-opencode|status|minimax|google|codex|opencode}' >&2; exit 2 ;;
+esac

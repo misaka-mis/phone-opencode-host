@@ -1,0 +1,41 @@
+#!/data/data/com.termux/files/usr/bin/sh
+set -eu
+export HOME=/data/data/com.termux/files/home
+export PATH=/data/data/com.termux/files/usr/bin:/system/bin
+umask 077
+base="$HOME/.phone-agent-host"
+downloads="$base/downloads"
+rootfs="$base/alpine"
+
+verify() {
+  algorithm=$1
+  expected=$2
+  file=$3
+  actual=$($algorithm "$file")
+  [ "${actual%% *}" = "$expected" ] || { printf 'Integrity failure: %s\n' "$file" >&2; exit 1; }
+}
+
+case "$1" in
+  codex)
+    archive="$downloads/codex-android-host-arm64.tar.gz"
+    verify sha256sum c0a23098ae235cb4336e04fe86a19dc0ffc81bcbcc07f7c1cc5e39dc88e11bad "$archive"
+    tar -xOzf "$archive" codex-aarch64-unknown-linux-musl > "$base/bin/codex.new"
+    chmod 700 "$base/bin/codex.new"
+    env -u LD_PRELOAD proot "$base/bin/codex.new" --version
+    mv "$base/bin/codex.new" "$base/bin/codex"
+    ;;
+  opencode)
+    archive="$downloads/opencode-android-host-arm64.tgz"
+    alpine="$downloads/alpine-minirootfs-3.25.0-aarch64.tar.gz"
+    verify sha256sum d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672 "$alpine"
+    expected=$(printf %s 'g25SO2YjCaPxwjVu72K4MAzvQPgZtzOLtmEZM+YuJZfcMSiZ7gQvOaWqFaH9+4DqC8X1Qb+4Vd2AQMI1ruxg5A==' | base64 -d | od -An -v -tx1 | tr -d ' \n')
+    verify sha512sum "$expected" "$archive"
+    mkdir -p "$rootfs" "$base/opencode-home"
+    tar -xzf "$alpine" -C "$rootfs" --no-same-owner
+    mkdir -p "$rootfs/workspace" "$rootfs/agent" "$rootfs/usr/local/bin"
+    tar -xOzf "$archive" package/bin/opencode > "$rootfs/usr/local/bin/opencode"
+    chmod 700 "$rootfs/usr/local/bin/opencode"
+    "$base/control" opencode --version
+    ;;
+  *) exit 2 ;;
+esac
